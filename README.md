@@ -8,3 +8,4 @@ Der Quellcode liegt in einem privaten Repository.
   (`https://github.com/Rep3at/AD-Atlas-Releases/releases/latest/download/`). Ältere Versionen ab 1.6.1 können diese Adresse
   unter *Einstellungen › Updates › Update-Quelle* eintragen.
 - Jedes Update ist mit dem Update-Schlüssel von AD Atlas signiert (`*.nupkg.sig`). Pakete ohne gültige Signatur übernimmt die App nicht.
+- Der Update-Schlüssel ist erst nach einer Freigabe von Hand erreichbar, siehe [SIGNIEREN.md](SIGNIEREN.md).

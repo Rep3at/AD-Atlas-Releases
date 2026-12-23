@@ -19,9 +19,10 @@ on:
 
 permissions: {}
 
+# Je Version ein Lauf: Ein nicht freigegebener Lauf hält spätere Versionen nicht auf, ein neuer Lauf derselben Version ersetzt ihn.
 concurrency:
-  group: signieren
-  cancel-in-progress: false
+  group: signieren-${{ inputs.version || github.event.client_payload.version }}
+  cancel-in-progress: true
 
 env:
   VERSION: ${{ inputs.version || github.event.client_payload.version }}
@@ -37,6 +38,7 @@ jobs:
     outputs:
       release: ${{ steps.entwurf.outputs.release }}
       sums: ${{ steps.entwurf.outputs.sums }}
+      text: ${{ steps.entwurf.outputs.text }}
     steps:
       - name: Entwurf prüfen und anzeigen
         id: entwurf
@@ -57,10 +59,12 @@ jobs:
           fi
 
           expected="$(printf '%s\n' "ADAtlas-$VERSION-Installer.zip" "ADAtlas-$VERSION-full.nupkg" "ADAtlas-$VERSION-win-x64-portable.zip" "ADAtlas-$VERSION-x64.msi" releases.win.json | LC_ALL=C sort)"
-          [[ "$(jq -r '.[0].assets[].name' treffer.json | LC_ALL=C sort)" == "$expected" ]] || fail "Der Entwurf enthält nicht genau die erwarteten Dateien"
+          # Signaturen aus einem abgebrochenen Lauf zählen nicht, "Veröffentlichen" ersetzt sie.
+          sig='.name | test("^ADAtlas-[0-9.]+(-full\\.nupkg|-x64\\.msi)\\.sig$") | not'
+          [[ "$(jq -r ".[0].assets[] | select($sig) | .name" treffer.json | LC_ALL=C sort)" == "$expected" ]] || fail "Der Entwurf enthält nicht genau die erwarteten Dateien"
 
           mkdir paket
-          jq -r '.[0].assets[] | "\(.id) \(.name)"' treffer.json | while read -r id name; do
+          jq -r ".[0].assets[] | select($sig) | \"\(.id) \(.name)\"" treffer.json | while read -r id name; do
             gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" > "paket/$name"
           done
           sums="$(cd paket && LC_ALL=C sha256sum -- * )"
@@ -69,6 +73,7 @@ jobs:
             echo "sums<<ENDE_SUMMEN"
             echo "$sums"
             echo "ENDE_SUMMEN"
+            echo "text=$(jq -j '.[0].body' treffer.json | sha256sum | cut -d' ' -f1)"
           } >> "$GITHUB_OUTPUT"
           {
             echo "## AD Atlas $VERSION wartet auf Freigabe"
@@ -78,6 +83,10 @@ jobs:
             echo '```'
             echo "$sums"
             echo '```'
+            echo
+            echo "Text des Releases, wie er veröffentlicht wird:"
+            echo
+            jq -r '.[0].body' treffer.json | sed 's/^/    /'
           } >> "$GITHUB_STEP_SUMMARY"
 
   signieren:
@@ -90,6 +99,7 @@ jobs:
     env:
       RELEASE_ID: ${{ needs.anzeigen.outputs.release }}
       SUMS: ${{ needs.anzeigen.outputs.sums }}
+      TEXT: ${{ needs.anzeigen.outputs.text }}
     steps:
       - name: Freigegebene Dateien laden
         shell: bash
@@ -99,8 +109,13 @@ jobs:
           set -euo pipefail
           gh api "repos/$GH_REPO/releases/$RELEASE_ID" > entwurf.json
           [[ "$(jq -r .draft entwurf.json)" == true ]] || { echo "::error::Der Entwurf ist nicht mehr offen"; exit 1; }
+          # Zwischen Anzeige und Freigabe kann eine neuere Version erschienen sein.
+          latest="$(gh api "repos/$GH_REPO/releases?per_page=30" | jq -r '[.[] | select(.draft == false and .prerelease == false) | .tag_name | ltrimstr("v")] | .[]' | sort -V | tail -1)"
+          if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]]; then
+            echo "::error::v$VERSION ist älter als v$latest"; exit 1
+          fi
           mkdir paket
-          jq -r '.assets[] | "\(.id) \(.name)"' entwurf.json | while read -r id name; do
+          jq -r '.assets[] | select(.name | endswith(".sig") | not) | "\(.id) \(.name)"' entwurf.json | while read -r id name; do
             gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" > "paket/$(basename "$name")"
           done
           # Freigegeben ist genau das, was die Zusammenfassung zeigte.
@@ -140,13 +155,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > entwurf.json
+          jq -r '.assets[] | select(.name | endswith(".sig")) | .id' entwurf.json | while read -r id; do
+            gh api -X DELETE "repos/$GH_REPO/releases/assets/$id"
+          done
           for datei in paket/*.sig; do
             gh api -X POST -H "Content-Type: application/octet-stream" \
               "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$(basename "$datei")" --input "$datei" --jq .name
           done
-          # Zuletzt noch einmal: Zwischen Prüfung und Veröffentlichung darf niemand ein Paket getauscht haben.
+          # Zuletzt noch einmal: Zwischen Prüfung und Veröffentlichung darf niemand etwas getauscht, entfernt oder umbenannt haben.
           gh api "repos/$GH_REPO/releases/$RELEASE_ID" > entwurf.json
+          fail() { echo "::error::$1 Es wurde nichts veröffentlicht."; exit 1; }
+          [[ "$(jq -r .tag_name entwurf.json)" == "v$VERSION" ]] || fail "Der Entwurf trägt nicht mehr den Tag v$VERSION."
+          [[ "$(jq -j .body entwurf.json | sha256sum | cut -d' ' -f1)" == "$TEXT" ]] || fail "Der Text des Releases wurde nach der Anzeige geändert."
+          [[ "$(jq -r '.assets[].name' entwurf.json | LC_ALL=C sort)" == "$(cd paket && printf '%s\n' * | LC_ALL=C sort)" ]] || fail "Der Entwurf enthält nicht genau die freigegebenen Dateien."
           jq -r '.assets[] | "\(.id) \(.name)"' entwurf.json | while read -r id name; do
             gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" | cmp - "paket/$(basename "$name")"
           done
-          gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true --jq .html_url | tee -a "$GITHUB_STEP_SUMMARY"
+          gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -f tag_name="v$VERSION" -f name="AD Atlas $VERSION" -F draft=false -f make_latest=true --jq .html_url | tee -a "$GITHUB_STEP_SUMMARY"

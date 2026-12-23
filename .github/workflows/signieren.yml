@@ -2,7 +2,7 @@
 # Ablauf: Der Bau im privaten Repository legt hier einen Release-Entwurf ohne Signaturen an und meldet ihn (repository_dispatch).
 #   "anzeigen"  listet Dateien und SHA-256 des Entwurfs in der Zusammenfassung des Laufs, ohne Zugriff auf den Schlüssel.
 #   "signieren" wartet auf die Freigabe, prüft, dass sich seit der Anzeige nichts geändert hat, signiert, prüft und veröffentlicht.
-# Einrichtung: siehe SIGNIEREN.md. Der Schlüssel (UPDATE_SIGNING_KEY) liegt nur als Secret in der Umgebung "release".
+# Einrichtung: build/sign/SIGNIEREN.md im privaten Repository AD-Atlas. Der Schlüssel (UPDATE_SIGNING_KEY) liegt nur als Secret in der Umgebung "release".
 #
 # Alles steht absichtlich in dieser Datei, ohne Checkout und ohne fremde Actions: Das Token des privaten Repositorys darf hier Dateien
 # schreiben, Workflows aber nicht ändern. Ein ausgelagertes Skript könnte es also austauschen, diese Datei nicht.
@@ -133,7 +133,7 @@ jobs:
             -----END PUBLIC KEY-----
         run: |
           set -euo pipefail
-          [[ -n "$UPDATE_SIGNING_KEY" ]] || { echo "::error::Secret UPDATE_SIGNING_KEY fehlt in der Umgebung release (siehe SIGNIEREN.md)"; exit 1; }
+          [[ -n "$UPDATE_SIGNING_KEY" ]] || { echo "::error::Secret UPDATE_SIGNING_KEY fehlt in der Umgebung release (siehe build/sign/SIGNIEREN.md in AD-Atlas)"; exit 1; }
           umask 077
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
